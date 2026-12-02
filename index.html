@@ -141,6 +141,30 @@
   <!-- ================= DATA ================= -->
   <section id="tab-data">
     <div class="cardrow">
+      <div class="card" style="grid-column:1/-1">
+        <h3>Paste from Excel — the fast way to enter many rows</h3>
+        <p class="muted" style="font-size:12px;margin:0 0 10px">
+          Select cells in Excel (including the header row), press <b>Ctrl+C</b>, then click the box below and press
+          <b>Ctrl+V</b>. Tabs and newlines are preserved. Header row is required.
+        </p>
+        <div class="bar" style="margin-bottom:10px">
+          <select id="pasteTarget" style="max-width:260px">
+            <option value="accounts">Target: ACCOUNTS (forwarders / direct clients)</option>
+            <option value="importers">Target: POA IMPORTERS (consignees)</option>
+            <option value="hts">Target: HTS LINES</option>
+          </select>
+          <label style="display:flex;align-items:center;gap:6px;margin:0;text-transform:none;font-size:12px;color:var(--text)">
+            <input type="checkbox" id="pasteMultiHts" checked style="width:auto">
+            One row per HTS column when several are present
+          </label>
+        </div>
+        <textarea id="pasteBox" placeholder="Paste here — Ctrl+V" style="min-height:130px;font-family:ui-monospace,Consolas,monospace;font-size:12px"></textarea>
+        <div class="bar" style="margin-top:10px;margin-bottom:0">
+          <button class="act" onclick="pasteImport()">Import pasted rows</button>
+          <button class="ghost" onclick="document.getElementById('pasteBox').value=''">Clear</button>
+        </div>
+        <div id="pasteOut" style="margin-top:10px;font-size:12px"></div>
+      </div>
       <div class="card">
         <h3>Import ACCOUNTS from CSV</h3>
         <p class="muted" style="font-size:12px;margin:0 0 10px">
@@ -499,10 +523,14 @@ function openForm(kind, id) {
     </div>`;
   } else {
     body = `<div class="grid">
-      <div><label>Consignee</label><select id="f_importer_id">
-        <option value="">— select —</option>
-        ${IMPORTERS.map(i => `<option value="${i.id}" ${rec.importer_id === i.id ? "selected" : ""}>${esc(i.consignee_name)}</option>`).join("")}
-      </select></div>
+      <div><label>Consignee</label>
+        <input type="text" id="f_importer_name" list="importerList" autocomplete="off"
+               value="${esc(rec.importer_id ? (IMPORTERS.find(i => i.id === rec.importer_id) || {}).consignee_name || "" : "")}"
+               placeholder="start typing…">
+        <datalist id="importerList">
+          ${IMPORTERS.map(i => `<option value="${esc(i.consignee_name)}"></option>`).join("")}
+        </datalist>
+        <div class="hint">Type to search. A new name creates the consignee automatically.</div></div>
       <div><label>NetCHB entry ref</label><input type="text" id="f_netchb_ref_no" value="${esc(rec.netchb_ref_no || "")}"></div>
       <div><label>HTS code</label><input type="text" id="f_hts_code" value="${esc(rec.hts_code || "")}" placeholder="7318.15.2065"></div>
       <div><label>Tariff flags — comma separated</label>
@@ -562,9 +590,21 @@ async function saveForm() {
     });
   } else {
     if (!v("f_hts_code")) return alert("HTS code is required.");
+    // resolve the typed consignee; create it if the name is new
+    const typed = v("f_importer_name");
+    let impId = null;
+    if (typed) {
+      const found = IMPORTERS.find(x => x.consignee_name.toLowerCase() === typed.toLowerCase());
+      if (found) impId = found.id;
+      else impId = await put("importers", {
+        consignee_name: typed, poa_channel: "THROUGH_FF", account_id: null,
+        importer_no: "", poa_ref_no: "", poa_expiry: "", importer_notes: "",
+        created_at: nowISO(), updated_at: nowISO(),
+      });
+    }
     await put("hts", {
       id: id || undefined,
-      importer_id: v("f_importer_id") ? Number(v("f_importer_id")) : null,
+      importer_id: impId,
       netchb_ref_no: v("f_netchb_ref_no"),
       hts_code: v("f_hts_code"),
       hts_norm: normHTS(v("f_hts_code")),
@@ -738,6 +778,179 @@ async function importAccountsCSV(file) {
     `<br><span class="muted">Matched: ${found.join(", ")}</span>` +
     (map.fees_schedule < 0 ? `<br><span class="muted">No fee column found — fees stay blank.</span>` : "") +
     (map.account_type < 0 ? `<br><span class="muted">No type column — all imported as Forwarder. Edit per row.</span>` : "");
+}
+
+/* ==================== paste-from-Excel import ==================== */
+/* Excel puts tab-separated text on the clipboard. Parsing that directly means
+   a user can enter 50 rows by copying rather than typing. Header row required. */
+
+const IMP_ALIASES = {
+  consignee_name: ["consignee", "consigneename", "importer", "importername", "company", "client", "name"],
+  poa_channel:    ["channel", "poachannel", "poa", "poatype"],
+  account_name:   ["account", "accountname", "forwarder", "ff", "managedby", "broker"],
+  importer_no:    ["importerno", "importer", "ein", "taxid", "ior", "iorno"],
+  poa_ref_no:     ["poaref", "poarefno", "poafile", "poalocation", "poa_ref"],
+  poa_expiry:     ["expiry", "poaexpiry", "expires", "expiration", "expdate"],
+  importer_notes: ["notes", "importernotes", "comments", "remarks"],
+};
+
+const HTS_ALIASES = {
+  consignee_name: ["consignee", "consigneename", "importer", "company", "client"],
+  item_desc:      ["desc", "description", "itemdesc", "commodity", "goods"],
+  flags:          ["list", "flags", "tarifflist", "tarifflistflags", "listflags", "tariff"],
+  measurement:    ["msmt", "unit", "units", "measurement", "unitmeasurements", "uom"],
+  item_notes:     ["notes", "itemnotes", "remarks", "comments"],
+  netchb_ref_no:  ["netchb", "netchbref", "netchbrefno", "entry", "entryno", "entryref", "ncbref"],
+};
+
+function indexByAliases(head, aliases) {
+  const norm = head.map(normHeader);
+  const map = {};
+  for (const [f, al] of Object.entries(aliases)) map[f] = norm.findIndex(h => al.includes(h));
+  return map;
+}
+
+function parseTariffList(raw) {
+  const t = String(raw || "").toUpperCase();
+  const out = [];
+  if (/STEEL/.test(t)) out.push("SEC232_STEEL");
+  if (/ALUM/.test(t)) out.push("SEC232_ALUM");
+  if (/AD[\s\/-]*CVD/.test(t)) out.push("ADCVD");
+  if (/PGA/.test(t)) out.push("PGA");
+  const m = t.match(/LIST\s*#?\s*(\d+)/);
+  if (m) out.push("SEC301_LIST" + m[1]);
+  else if (/30[12]/.test(t)) out.push("SEC301_LIST3");
+  return [...new Set(out)];
+}
+
+function caseChannel(raw) {
+  return /DIRECT/i.test(raw) ? "DIRECT" : "THROUGH_FF";
+}
+
+async function pasteImport() {
+  const out = $("#pasteOut");
+  const text = $("#pasteBox").value.replace(/\r/g, "");
+  if (!text.trim()) { out.innerHTML = "Nothing pasted."; return; }
+
+  const rows = text.split("\n").filter(l => l.trim() !== "").map(l => l.split("\t"));
+  if (rows.length < 2) {
+    out.innerHTML = `<span style="color:var(--bad)">Need a header row plus at least one data row.</span>`;
+    return;
+  }
+  const head = rows[0], body = rows.slice(1), target = $("#pasteTarget").value;
+  const cell = (r, i) => (i >= 0 && r[i] != null ? String(r[i]).trim() : "");
+  let added = 0, skipped = 0, extra = [];
+
+  if (target === "accounts") {
+    const m = indexByAliases(head, ACCT_ALIASES);
+    if (m.account_name < 0) { out.innerHTML = bad(["account_name"], head); return; }
+    for (const r of body) {
+      const name = cell(r, m.account_name);
+      if (!name) { skipped++; continue; }
+      const t = cell(r, m.account_type).toUpperCase();
+      await put("accounts", {
+        account_name: name,
+        account_type: /DIRECT/.test(t) ? "DIRECT_CLIENT" : "FF",
+        folder_info: cell(r, m.folder_info),
+        account_ref_no: cell(r, m.account_ref_no),
+        important_flags: cell(r, m.important_flags).split(/[;\n]+/).map(s => s.trim()).filter(Boolean),
+        billing_rules: cell(r, m.billing_rules),
+        fees_schedule: cell(r, m.fees_schedule),
+        general_notes: cell(r, m.general_notes),
+        created_at: nowISO(), updated_at: nowISO(),
+      });
+      added++;
+    }
+  }
+
+  if (target === "importers") {
+    const m = indexByAliases(head, IMP_ALIASES);
+    if (m.consignee_name < 0) { out.innerHTML = bad(["consignee_name"], head); return; }
+    for (const r of body) {
+      const name = cell(r, m.consignee_name);
+      if (!name) { skipped++; continue; }
+      const acctName = cell(r, m.account_name);
+      const acct = ACCOUNTS.find(a => a.account_name.toLowerCase() === acctName.toLowerCase());
+      if (acctName && !acct) extra.push(`no account "‎${acctName}"`);
+      await put("importers", {
+        consignee_name: name,
+        poa_channel: caseChannel(cell(r, m.poa_channel)),
+        account_id: acct ? acct.id : null,
+        importer_no: cell(r, m.importer_no),
+        poa_ref_no: cell(r, m.poa_ref_no),
+        poa_expiry: cell(r, m.poa_expiry),
+        importer_notes: cell(r, m.importer_notes),
+        created_at: nowISO(), updated_at: nowISO(),
+      });
+      added++;
+    }
+  }
+
+  if (target === "hts") {
+    const m = indexByAliases(head, HTS_ALIASES);
+    const norm = head.map(normHeader);
+    const htsCols = norm.map((h, i) => (/^hts/.test(h) ? i : -1)).filter(i => i >= 0);
+    if (!htsCols.length) { out.innerHTML = bad(["hts*"], head); return; }
+    const multi = $("#pasteMultiHts").checked;
+
+    for (const r of body) {
+      const cname = cell(r, m.consignee_name);
+      let imp = IMPORTERS.find(x => x.consignee_name.toLowerCase() === cname.toLowerCase());
+      if (cname && !imp) {
+        const id = await put("importers", {
+          consignee_name: cname, poa_channel: "THROUGH_FF", account_id: null,
+          importer_no: "", poa_ref_no: "", poa_expiry: "", importer_notes: "",
+          created_at: nowISO(), updated_at: nowISO(),
+        });
+        imp = { id, consignee_name: cname };
+        IMPORTERS.push(imp);
+        extra.push(`new consignee "${cname}"`);
+      }
+
+      const codes = htsCols.map(i => cell(r, i)).filter(c => c && normHTS(c).length >= 4);
+      if (!codes.length) { skipped++; continue; }
+      const use = multi ? codes : [codes[codes.length - 1]];
+
+      const rawList = cell(r, m.flags);
+      let flags = parseTariffList(rawList);
+      let notes = cell(r, m.item_notes);
+      if (rawList && !flags.length) notes += (notes ? " | " : "") + "[LIST: " + rawList + "]";
+
+      const msmt = cell(r, m.measurement);
+      let u1 = "", u2 = "";
+      if (msmt) { const p = msmt.split(/[\/,]/).map(s => s.trim()).filter(Boolean); u1 = p[0] || ""; u2 = p[1] || ""; }
+
+      for (const code of use) {
+        await put("hts", {
+          importer_id: imp ? imp.id : null,
+          netchb_ref_no: cell(r, m.netchb_ref_no),
+          hts_code: code,
+          hts_norm: normHTS(code),
+          item_desc: cell(r, m.item_desc),
+          flags: flags,
+          unit_1: u1, unit_2: u2,
+          item_notes: notes,
+          created_at: nowISO(), updated_at: nowISO(),
+        });
+        added++;
+      }
+      if (codes.length > 1 && !multi) extra.push(`${codes.length} HTS columns, kept last only`);
+    }
+  }
+
+  await reload();
+  const mapped = Object.entries(indexByAliases(head, target === "accounts" ? ACCT_ALIASES
+      : target === "importers" ? IMP_ALIASES : HTS_ALIASES))
+    .filter(([, i]) => i >= 0).map(([f]) => f);
+  out.innerHTML = `<span style="color:var(--ok)">✓ ${added} ${target} rows imported</span>` +
+    (skipped ? ` · ${skipped} skipped` : "") +
+    `<br><span class="muted">Matched columns: ${mapped.join(", ") || "none"}</span>` +
+    (extra.length ? `<br><span class="muted">${esc(extra.slice(0, 6).join(" · "))}${extra.length > 6 ? ` (+${extra.length - 6} more)` : ""}</span>` : "");
+}
+
+function bad(need, head) {
+  return `<span style="color:var(--bad)">Could not find a required column (${need.join(" or ")}).</span><br>
+    Headers seen: <code class="mono">${esc(head.slice(0, 14).join(" | "))}</code>`;
 }
 
 /* ============================ export / seed ============================ */
