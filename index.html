@@ -142,6 +142,16 @@
   <section id="tab-data">
     <div class="cardrow">
       <div class="card">
+        <h3>Import ACCOUNTS from CSV</h3>
+        <p class="muted" style="font-size:12px;margin:0 0 10px">
+          Recognised headers (any order, extras ignored):<br>
+          <code class="mono">client · folder · ref · important · billing · notes · type</code><br>
+          <span style="color:var(--dim)">"FOLDER (TOP RIGHT)" and "REF#" are matched automatically.</span>
+        </p>
+        <input type="file" id="acctFile" accept=".csv,text/csv" style="font-size:12px">
+        <div id="acctOut" style="margin-top:10px;font-size:12px"></div>
+      </div>
+      <div class="card">
         <h3>Import HTS from CSV</h3>
         <p class="muted" style="font-size:12px;margin:0 0 10px">
           Header row required. Recognised columns (any order, extras ignored):<br>
@@ -646,6 +656,90 @@ async function importCSV(file) {
     (skipped ? ` · ${skipped} rows skipped (no hts_code)` : "");
 }
 
+/* ==================== accounts CSV import ==================== */
+/* Header matching is deliberately loose: real sheets say "FOLDER (TOP RIGHT)"
+   and "REF#", not "folder_info". Normalise to alphanumerics, then alias. */
+function normHeader(h) {
+  return String(h || "").toLowerCase().replace(/[^a-z0-9]+/g, "").trim();
+}
+
+const ACCT_ALIASES = {
+  account_name:   ["client", "clientname", "account", "accountname", "name", "company"],
+  folder_info:    ["folder", "foldertopright", "folderinfo", "folderpath", "drive", "path"],
+  account_ref_no: ["ref", "refno", "refnum", "reference", "accountref", "accountrefno", "internalref"],
+  important_flags:["important", "importantflags", "flags", "alerts", "warnings", "criticalflags"],
+  billing_rules:  ["billing", "billingrules", "billinginfo", "invoice", "invoicing"],
+  fees_schedule:  ["fees", "feeschedule", "fee", "rates", "pricing"],
+  general_notes:  ["notes", "note", "generalnotes", "comments", "remarks"],
+  account_type:   ["type", "accounttype", "kind", "category"],
+};
+
+function buildIndex(head) {
+  const norm = head.map(normHeader);
+  const map = {};
+  for (const [field, aliases] of Object.entries(ACCT_ALIASES)) {
+    const i = norm.findIndex(h => aliases.includes(h));
+    map[field] = i;
+  }
+  return map;
+}
+
+async function importAccountsCSV(file) {
+  const rows = parseCSV(await file.text());
+  const out = $("#acctOut");
+  if (rows.length < 2) { out.innerHTML = "Need a header row plus data."; return; }
+
+  const head = rows[0];
+  const map = buildIndex(head);
+  if (map.account_name < 0) {
+    out.innerHTML = `<span style="color:var(--bad)">Could not find a CLIENT / account name column.</span><br>
+      Headers seen: <code class="mono">${esc(head.slice(0, 12).join(" | "))}</code>`;
+    return;
+  }
+
+  const get = (r, field) => (map[field] >= 0 ? (r[map[field]] || "").trim() : "");
+  const seen = new Set();
+  let added = 0, dupes = 0, skipped = 0;
+
+  for (const r of rows.slice(1)) {
+    const name = get(r, "account_name");
+    if (!name) { skipped++; continue; }
+    if (seen.has(name.toLowerCase())) { dupes++; continue; }
+    seen.add(name.toLowerCase());
+
+    const rawType = get(r, "account_type").toUpperCase();
+    const type = /DIRECT|CLIENT(?!.*FF)/.test(rawType) && !/FF|FORWARD/.test(rawType)
+      ? "DIRECT_CLIENT" : "FF";
+
+    const importantRaw = get(r, "important_flags");
+    const flags = importantRaw
+      ? importantRaw.split(/[;\n]+/).map(s => s.trim()).filter(Boolean)
+      : [];
+
+    await put("accounts", {
+      account_name: name,
+      account_type: type,
+      folder_info: get(r, "folder_info"),
+      account_ref_no: get(r, "account_ref_no"),
+      important_flags: flags,
+      billing_rules: get(r, "billing_rules"),
+      fees_schedule: get(r, "fees_schedule"),
+      general_notes: get(r, "general_notes"),
+      created_at: nowISO(), updated_at: nowISO(),
+    });
+    added++;
+  }
+
+  await reload();
+  const found = Object.entries(map).filter(([, i]) => i >= 0).map(([f]) => f);
+  out.innerHTML = `<span style="color:var(--ok)">✓ ${added} accounts imported</span>` +
+    (dupes ? ` · ${dupes} duplicates skipped` : "") +
+    (skipped ? ` · ${skipped} blank rows skipped` : "") +
+    `<br><span class="muted">Matched: ${found.join(", ")}</span>` +
+    (map.fees_schedule < 0 ? `<br><span class="muted">No fee column found — fees stay blank.</span>` : "") +
+    (map.account_type < 0 ? `<br><span class="muted">No type column — all imported as Forwarder. Edit per row.</span>` : "");
+}
+
 /* ============================ export / seed ============================ */
 function exportJSON() {
   const blob = new Blob([JSON.stringify({
@@ -743,6 +837,7 @@ document.querySelectorAll("nav button").forEach(b => {
 
 $("#search").addEventListener("input", e => { filter = e.target.value.toLowerCase().trim(); renderAll(); });
 $("#lookupPick").addEventListener("change", renderLookup);
+$("#acctFile").addEventListener("change", e => { if (e.target.files[0]) importAccountsCSV(e.target.files[0]); });
 $("#csvFile").addEventListener("change", e => { if (e.target.files[0]) importCSV(e.target.files[0]); });
 $("#jsonFile").addEventListener("change", e => { if (e.target.files[0]) restoreJSON(e.target.files[0]); });
 $("#mask").addEventListener("click", e => { if (e.target.id === "mask") closeForm(); });
