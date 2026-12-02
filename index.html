@@ -713,14 +713,14 @@ async function seedDemo() {
   });
 
   await put("hts", {
-    importer_id: i1.id, netchb_ref_no: "NCB-88231", hts_code: "7318.15.2065", hts_norm: "7318152065",
+    importer_id: i1, netchb_ref_no: "NCB-88231", hts_code: "7318.15.2065", hts_norm: "7318152065",
     item_desc: "Steel hex bolts, 10mm, zinc plated",
     flags: ["SEC232_STEEL", "SEC301_LIST3"], unit_1: "KG", unit_2: "NO",
     item_notes: "Mill test cert required. Alloy spec 10B21.",
     created_at: nowISO(), updated_at: nowISO(),
   });
   await put("hts", {
-    importer_id: i2.id, netchb_ref_no: "NCB-88244", hts_code: "8207.50.4060", hts_norm: "8207504060",
+    importer_id: i2, netchb_ref_no: "NCB-88244", hts_code: "8207.50.4060", hts_norm: "8207504060",
     item_desc: "Interchangeable twist drills, carbide tipped",
     flags: ["SEC301_LIST3"], unit_1: "NO", unit_2: "",
     item_notes: "Origin DE. No AD/CVD.",
