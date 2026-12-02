@@ -909,7 +909,9 @@ async function pasteImport() {
 
       const codes = htsCols.map(i => cell(r, i)).filter(c => c && normHTS(c).length >= 4);
       if (!codes.length) { skipped++; continue; }
-      const use = multi ? codes : [codes[codes.length - 1]];
+      // when the columns are digit levels of one code, the fullest wins
+      const richest = codes.reduce((a, b) => (normHTS(b).length > normHTS(a).length ? b : a), codes[0]);
+      const use = multi ? codes : [richest];
 
       const rawList = cell(r, m.flags);
       let flags = parseTariffList(rawList);
